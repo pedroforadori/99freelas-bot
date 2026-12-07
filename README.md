@@ -88,7 +88,9 @@ Para os botões do fluxo de portfólio, crie um **segundo** bot e use o token em
 ### IA
 
 Configure `proposal.texto_modo: "ia"`, `ia_provider` e `ia_model` no `config.yaml`, e a
-chave correspondente no `.env` (`GEMINI_API_KEY` ou `ANTHROPIC_API_KEY`).
+chave correspondente no `.env` (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY` ou `OPENROUTER_API_KEY`).
+Com `ia_provider: "openrouter"`, `ia_model` é o id do modelo no OpenRouter
+(ex: `anthropic/claude-sonnet-5`, `google/gemini-3.6-flash`).
 
 ---
 

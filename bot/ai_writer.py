@@ -1,5 +1,5 @@
 """
-Gera o texto da proposta via IA (Anthropic Claude ou Google Gemini, configurável),
+Gera o texto da proposta via IA (Anthropic Claude, Google Gemini ou OpenRouter, configurável),
 baseado na descrição completa do projeto — usado quando config.yaml tem
 proposal.texto_modo == "ia".
 
@@ -12,6 +12,8 @@ import json
 import os
 import re
 import time
+
+import requests
 
 from bot.logger_setup import get_logger
 
@@ -368,10 +370,80 @@ def _generate_with_gemini(user_prompt: str, model: str, system_prompt: str = _SY
     return None
 
 
+# OpenRouter: API compatível com a da OpenAI (chat/completions), chamada direto com `requests`
+# (já é dependência do projeto — não precisa de SDK). `ia_model` é o id do modelo no
+# OpenRouter, ex: "anthropic/claude-sonnet-5", "google/gemini-3.6-flash".
+_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+_OPENROUTER_TIMEOUT = 60
+
+
+def _openrouter_chat(messages: list[dict], model: str, max_tokens: int) -> str | None:
+    """
+    Uma chamada ao chat/completions do OpenRouter; devolve o texto da resposta ou None.
+    429/5xx são transitórios (fila do provedor por trás do OpenRouter) — tenta de novo com
+    backoff, mesma política do Gemini. Nunca levanta exceção.
+    """
+    api_key = os.environ.get("OPENROUTER_API_KEY")
+    if not api_key:
+        log.warning("OPENROUTER_API_KEY não configurada — não é possível usar a IA via OpenRouter.")
+        return None
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        # Opcionais (só identificam o app no painel do OpenRouter) — nome genérico.
+        "X-Title": "99freelas-bot",
+    }
+    payload = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    esperas = [0, 3, 8, 15]
+    for tentativa, espera in enumerate(esperas, start=1):
+        if espera:
+            time.sleep(espera)
+        try:
+            resp = requests.post(_OPENROUTER_URL, headers=headers, json=payload, timeout=_OPENROUTER_TIMEOUT)
+        except Exception as e:
+            log.warning("Falha ao chamar o OpenRouter (tentativa %d/%d): %s", tentativa, len(esperas), e)
+            continue
+        status = getattr(resp, "status_code", 0)
+        if status == 429 or status >= 500:
+            log.warning("OpenRouter respondeu HTTP %s (tentativa %d/%d).", status, tentativa, len(esperas))
+            continue
+        try:
+            data = resp.json()
+        except Exception:
+            log.warning("OpenRouter devolveu resposta que não é JSON (HTTP %s).", status)
+            return None
+        if status != 200 or "error" in data:
+            erro = data.get("error") if isinstance(data, dict) else None
+            msg = erro.get("message") if isinstance(erro, dict) else erro
+            log.warning("Falha ao gerar via OpenRouter (HTTP %s): %s", status, msg or data)
+            return None
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            log.warning("OpenRouter devolveu resposta fora do formato esperado: %s", str(data)[:300])
+            return None
+        if isinstance(content, list):  # alguns modelos devolvem partes
+            content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return (content or "").strip()
+    return None
+
+
+def _generate_with_openrouter(user_prompt: str, model: str, system_prompt: str = _SYSTEM_PROMPT) -> str | None:
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    # 1200 (como o Gemini), não 600: pelo OpenRouter o modelo pode ser "thinking" e
+    # gastar parte do limite raciocinando antes do texto final.
+    return _openrouter_chat(messages, model, max_tokens=1200)
+
+
 _PROVIDERS = {
     "anthropic": (_generate_with_anthropic, "claude-sonnet-5"),
     "gemini": (_generate_with_gemini, "gemini-3.6-flash"),
+    "openrouter": (_generate_with_openrouter, "openrouter/auto"),
 }
+_PROVIDERS_HINT = "use " + ", ".join(f"'{n}'" for n in _PROVIDERS)
 
 
 def generate_proposal_text(
@@ -396,7 +468,7 @@ def generate_proposal_text(
     provider_name = proposal_cfg.get("ia_provider", "anthropic")
     provider = _PROVIDERS.get(provider_name)
     if not provider:
-        log.warning("ia_provider '%s' desconhecido (use 'anthropic' ou 'gemini').", provider_name)
+        log.warning("ia_provider '%s' desconhecido (%s).", provider_name, _PROVIDERS_HINT)
         return None
 
     generate_fn, default_model = provider
@@ -497,7 +569,7 @@ def suggest_price_and_deadline(
     provider_name = proposal_cfg.get("ia_provider", "anthropic")
     provider = _PROVIDERS.get(provider_name)
     if not provider:
-        log.warning("ia_provider '%s' desconhecido (use 'anthropic' ou 'gemini').", provider_name)
+        log.warning("ia_provider '%s' desconhecido (%s).", provider_name, _PROVIDERS_HINT)
         return None
 
     generate_fn, default_model = provider
@@ -628,7 +700,7 @@ def generate_portfolio_text(context: dict, config: dict) -> tuple[str, str] | No
     provider_name = proposal_cfg.get("ia_provider", "anthropic")
     provider = _PROVIDERS.get(provider_name)
     if not provider:
-        log.warning("ia_provider '%s' desconhecido (use 'anthropic' ou 'gemini').", provider_name)
+        log.warning("ia_provider '%s' desconhecido (%s).", provider_name, _PROVIDERS_HINT)
         return None
 
     generate_fn, default_model = provider
@@ -808,7 +880,7 @@ def generate_chat_reply(ctx: dict, config: dict) -> dict | None:
     provider_name = proposal_cfg.get("ia_provider", "anthropic")
     provider = _PROVIDERS.get(provider_name)
     if not provider:
-        log.warning("ia_provider '%s' desconhecido (use 'anthropic' ou 'gemini').", provider_name)
+        log.warning("ia_provider '%s' desconhecido (%s).", provider_name, _PROVIDERS_HINT)
         return None
     generate_fn, default_model = provider
     model = proposal_cfg.get("ia_model", default_model)
@@ -892,7 +964,25 @@ def _describe_with_gemini(conteudo: bytes, mime: str, model: str) -> str | None:
     return (response.text or "").strip()
 
 
-_DESCRIBERS = {"anthropic": _describe_with_anthropic, "gemini": _describe_with_gemini}
+def _describe_with_openrouter(conteudo: bytes, mime: str, model: str) -> str | None:
+    import base64
+
+    data_url = f"data:{mime};base64,{base64.b64encode(conteudo).decode()}"
+    if mime == "application/pdf":
+        # PDF vai como "file" — o OpenRouter repassa nativo pra modelos que leem PDF e
+        # extrai o texto pros que não leem.
+        bloco = {"type": "file", "file": {"filename": "anexo.pdf", "file_data": data_url}}
+    else:
+        bloco = {"type": "image_url", "image_url": {"url": data_url}}
+    messages = [{"role": "user", "content": [{"type": "text", "text": _DESCRIBE_PROMPT}, bloco]}]
+    return _openrouter_chat(messages, model, max_tokens=1500)
+
+
+_DESCRIBERS = {
+    "anthropic": _describe_with_anthropic,
+    "gemini": _describe_with_gemini,
+    "openrouter": _describe_with_openrouter,
+}
 
 
 def describe_file(conteudo: bytes, mime: str, config: dict) -> str | None:

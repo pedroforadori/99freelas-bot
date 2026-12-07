@@ -110,8 +110,10 @@ proposal:
   #   violar essas regras, cai pro "texto" abaixo.
   # "fixo" sempre usa o "texto" abaixo.
   texto_modo: "fixo"
-  ia_provider: "gemini"          # "anthropic" (requer ANTHROPIC_API_KEY) ou "gemini" (requer GEMINI_API_KEY)
-  ia_model: "gemini-3.6-flash"   # ajuste conforme o provedor acima
+  ia_provider: "gemini"          # "anthropic" (requer ANTHROPIC_API_KEY), "gemini" (requer GEMINI_API_KEY)
+                                 # ou "openrouter" (requer OPENROUTER_API_KEY)
+  ia_model: "gemini-3.6-flash"   # ajuste conforme o provedor acima; no OpenRouter é o id do modelo
+                                 # lá (ex: "anthropic/claude-sonnet-5", "google/gemini-3.6-flash", "openrouter/auto")
 
   # Estilo do texto (texto_modo "ia"): sorteado a cada proposta pelos pesos abaixo. Peso 0
   # (ou remover a linha) tira o estilo do sorteio. Desde 2026-10-26 só "consultivo" está
